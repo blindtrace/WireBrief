@@ -6,45 +6,53 @@
 ![Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)
 ![Engine](https://img.shields.io/badge/engine-tshark-informational)
 
-`wirebrief.py` drives `tshark`, correlates DNS, HTTP, TLS and flow data, applies a set of transparent detection rules mapped to MITRE ATT&CK, and writes a single self-contained **HTML** report (plus a **Markdown** copy).
+`wirebrief.py` reads a capture with `tshark`, correlates flows, DNS, HTTP, TLS and (when present) process information, and writes a single self-contained **HTML** report plus a **Markdown** copy.
 
 It is built for SOC analysts, incident responders and DFIR practitioners who need a repeatable, evidence-backed account of what happened in a capture: documented, verifiable and ready to hand over, rather than a pile of raw tshark output.
 
+WireBrief does not give verdicts. It surfaces what deserves a look, explains in plain sentences who talked to whom, when and how much, links related events together, and gives you a Wireshark filter for every claim so you can confirm it yourself.
+
 ---
+
 ## How to use
 
-Run WireBrief against any capture file:
-
 ```bash
-python3 wirebrief.py capture.pcapng -o report_out
+python3 wirebrief.py capture.pcapng
 ```
 
+The report is written to a new folder named after the capture and the time of the run, for example `report_capture_20261222_231500/`. Open `report.html` in any browser.
+
+---
 
 ## Why this exists
 
-Raw `tshark` statistics are accurate but hard to read:
+Raw `tshark` output is accurate but slow to read:
 
 - IPs and ports are glued together (`10.0.0.5:51234`), and direction is implicit.
 - The same server appears dozens of times because browsers open many parallel connections.
-- Ad, CDN and OCSP chatter buries the traffic that actually matters.
+- Ad, CDN, OCSP, SSDP and mDNS chatter buries the traffic that actually matters.
+- Nothing connects a download to what the host did next.
 - Nothing tells you *what looks suspicious*, or why.
 
-This tool fixes that by **grouping, labelling, filtering noise, and flagging** — while keeping every claim traceable to the raw `tshark` evidence it saves next to the report.
+WireBrief fixes that by **grouping, labelling, filtering noise, correlating and flagging**, while keeping every claim traceable to the evidence it saves next to the report.
 
 ---
 
 ## Features
 
-- **Clear conversations.** IP and port are separate columns. The client is the side that sent the first SYN; the server is the listener. Traffic is shown per direction (client → server, server → client).
-- **Flow grouping.** Repeated connections to the same server are collapsed into one row with a connection count and total bytes.
-- **Noise control.** A user-editable `allowlist.txt` (domain suffixes) moves ad/CDN/OCSP traffic into collapsible sections so suspicious activity stays visible.
-- **IP-to-domain correlation.** Destination IPs are labelled with domains learned from DNS answers and TLS SNI found in the same capture.
-- **Rule-based detections** with MITRE ATT&CK references (see below).
-- **Beaconing detection** based on connection-interval regularity.
-- **Extracted HTTP objects**, de-duplicated by SHA-256, with magic-byte file typing.
-- **IOC table** with defanged URLs, ready to copy into a ticket or TI platform.
-- **Evidence integrity.** SHA-256 of the input file is recorded, and raw `tshark` outputs are saved under `raw/`.
-- **Interactive HTML.** Sortable columns, a global search box, collapsible noise sections, severity colouring. One file, no external assets, works offline.
+- **Findings written as sentences.** Each finding says who, what, when, how often and how much, for example:
+  `10.0.0.34 made an unencrypted POST request straight to the IP address 209.94.62.96:4321: /stash, sending 851 B of not readable text (looks encrypted or encoded). This is the same server that delivered 'RobRunAimBot.exe' at 02:02:39.`
+  Every finding has its source, destination, time, MITRE ATT&CK reference and a click-to-copy Wireshark filter.
+- **Event chain per host.** Starting from a file the host downloaded (or its first finding), WireBrief lists what the host did next, with the time since the start and the reason each event is linked: *same server that delivered the file*, *first time this host contacted this destination*, and so on.
+- **Process information (Wireshark 5).** If the capture was recorded with `--process-info`, WireBrief reads the process records directly from the pcapng file: PID, name, parent, user, start time, path and command line. It adds a Process column to the findings and the event chain, and flags programs running from user folders, shells with inline commands, and destinations that switch from one process to another. Works with any `tshark` version. If the capture has no process data, the section is simply left out.
+- **Real file checks.** Files downloaded over HTTP are extracted, hashed (SHA-256) and identified by their content, not their name: a full PE header check (Windows EXE/DLL) and ELF check. A text file that starts with `MZ` is reported as *not a real program*. A request answered with 404 is reported as *no file received*.
+- **Per-connection domain names.** Each connection gets its name from its own TLS SNI, its own HTTP Host, or the DNS answer that same client received just before connecting, so one IP shared by several domains is not mislabelled.
+- **Clear conversations.** IP and port are separate columns. The client is the side that sent the first SYN. Traffic is shown per direction and counted as payload bytes.
+- **Noise control.** A user-editable `allowlist.txt` (domain suffixes) moves ad/CDN/OCSP traffic into collapsed sections. Multicast, broadcast, SSDP and mDNS (`.local`) traffic is never treated as an outside host.
+- **IOC table** with defanged URLs and hashes, ready to copy into a ticket or TI platform.
+- **Evidence integrity.** The input file is only read. Its SHA-256 is recorded, and every run writes to a fresh folder so evidence from different runs never mixes.
+- **Safe extraction.** Extracted files are saved with a `.bin` suffix, so a program pulled from traffic cannot be started by a double-click.
+- **Interactive HTML.** Sortable columns, a global search box, collapsible noise sections. One file, no external assets, works offline.
 - **Zero dependencies.** Python standard library only.
 
 ---
@@ -57,39 +65,49 @@ This tool fixes that by **grouping, labelling, filtering noise, and flagging** �
   - macOS: `brew install wireshark`
   - Windows: install Wireshark and add its folder to `PATH`
 
-TLS JA3 fingerprints are included when your `tshark` version exposes `tls.handshake.ja3`; otherwise that column is skipped automatically.
+Tested with tshark 3.6 and later. Optional fields such as `tls.handshake.ja3` are used when your `tshark` supports them and skipped automatically otherwise.
 
 ---
 
 ## Usage
 
 ```bash
-# Basic usage
+# Basic usage (new output folder per run)
+python3 wirebrief.py capture.pcapng
+
+# Choose the output folder
 python3 wirebrief.py capture.pcapng -o report_out
 
+# Also analyze IPv6 traffic
+python3 wirebrief.py capture.pcapng --ipv6
+
 # Custom allowlist location
-python3 wirebrief.py capture.pcapng -o report_out --allowlist my_allowlist.txt
+python3 wirebrief.py capture.pcapng --allowlist my_allowlist.txt
 ```
 
 | Option | Description | Default |
 |---|---|---|
 | `pcap` | Path to the capture file (`.pcap` / `.pcapng`) | required |
-| `-o, --out` | Output directory | `report_<date>` |
+| `-o, --out` | Output folder. If it exists, only WireBrief's own previous outputs are cleared | `report_<capture>_<date_time>` |
+| `--ipv6` | Also analyze IPv6 traffic. Without it, the report states how many IPv6 packets were skipped | off |
 | `--allowlist` | File with noise-domain suffixes, one per line | `allowlist.txt` (created on first run) |
 
 ### Output
 
 ```
-report_out/
+report_<capture>_<date_time>/
 ├── report.html              # main interactive report
 ├── report.md                # Markdown copy (GitHub-friendly)
 └── raw/
-    ├── io_stat.txt
-    ├── protocol_hierarchy.txt
-    ├── endpoints_ip.txt
-    ├── conversations_tcp.txt
-    └── extracted/           # HTTP objects exported by tshark
+    ├── connections.csv      # every flow: client, server, ports, bytes each way, domain and its source
+    ├── http_requests.csv    # every HTTP request and the answer it got
+    ├── dns_queries.csv
+    ├── tls_hellos.csv
+    ├── findings.csv         # the findings table, ready for a spreadsheet or SIEM
+    └── extracted/           # files pulled from HTTP traffic, saved as frame<N>_<name>.bin
 ```
+
+> ⚠️ `raw/extracted/` can contain real malware. Handle it only in an isolated analysis environment.
 
 ---
 
@@ -97,20 +115,24 @@ report_out/
 
 | # | Section | What it answers |
 |---|---|---|
-| 1 | Case information & evidence integrity | Which file, what hash, which tool version |
-| 2 | Executive summary | Auto-generated summary of top findings |
+| 1 | Case information & evidence integrity | Which file, what hash, which tool version, IPv6 status |
+| 2 | Executive summary | The main findings at a glance |
 | 3 | Capture overview | Duration, volume, protocol distribution |
 | 4 | Internal hosts & conversations | Who talked to whom internally, and on which ports |
-| 5 | Top external destinations | Grouped by IP and domain, noise collapsed |
-| 6 | DNS analysis | Top queries, NXDOMAIN, random-looking names |
-| 7 | HTTP analysis | Cleartext requests, methods, user agents |
+| 5 | Top external destinations | Grouped by IP and domain, with the hosts that contacted them |
+| 6 | DNS analysis | Top queries, failed lookups, random-looking names |
+| 7 | HTTP analysis | Cleartext requests, methods, answers, user agents |
 | 8 | TLS analysis | SNI names and JA3 fingerprints |
-| 9 | Unusual internal connections | Pointer to non-standard internal activity |
-| 10 | Beaconing detection | Regular-interval connections |
-| 11 | Extracted files | De-duplicated objects with SHA-256 and type |
-| 12 | Suspicious findings | Severity-ranked, with evidence and MITRE mapping |
-| 13 | IOCs | IPs, domains, defanged URLs, hashes |
-| 14 | Limitations & recommendations | Scope caveats and next steps |
+| 9 | Unusual internal connections | Internal traffic on uncommon ports |
+| 10 | Beaconing detection | Connections at regular intervals |
+| 11 | Extracted files | Files with SHA-256 and real file type |
+| 12 | Suspicious findings | In time order, each with from, to, process, filter and ATT&CK |
+| 13 | Event chain per host | What each host did after a download or first finding, and why each event is linked |
+| 14 | Processes seen in the capture | Only when the capture has process data |
+| 15 | IOCs | IPs, domains, defanged URLs, hashes |
+| 16 | Limitations & recommendations | Scope caveats and next steps |
+
+Sections are numbered automatically; without process data the report has 15 sections.
 
 ---
 
@@ -120,20 +142,23 @@ Every rule is simple and readable in the source, so you can tune or extend it.
 
 | Finding | Logic | MITRE ATT&CK |
 |---|---|---|
-| Internal connection on non-standard port | Private-to-private flow where the server port is not in a common-ports list | T1021 / T1571 |
-| Large upload to external host | Non-allowlisted destination, ≥ 1 MB sent and more than 3× received | T1041 |
-| Executable/script download over HTTP | Request URI ends in `.exe`, `.dll`, `.ps1`, `.bat`, `.vbs`, `.hta`, `.scr`, `.msi`, `.jar`, `.sh`, `.elf`, `.bin` | T1105 |
-| Web script over cleartext HTTP | `.php`, `.asp`, `.aspx`, `.jsp`, `.cgi` (internal or external) | T1071.001 |
-| HTTP to a direct IP | `Host` header is an IP address | T1071.001 |
-| Cleartext POST to external host | `POST` request to a non-private destination | T1048 |
-| Unusual User-Agent | Scripting tools or very old browsers (python, curl, wget, PowerShell, Go, Java, MSIE ≤ 6) | T1071.001 |
-| High NXDOMAIN volume | 10 or more failed lookups | T1568.002 |
-| Random-looking or long domain | Label ≥ 12 chars with Shannon entropy > 3.6, or name > 50 chars | T1568 / T1071.004 |
-| Watchlist domain | Paste/file-sharing/tunnel services (e.g. pastebin, ngrok, duckdns) | T1102 / T1567 |
-| Beaconing | ≥ 6 connections to one destination, mean interval ≥ 3 s, coefficient of variation < 0.25 | T1071 / T1029 |
-| Executable extracted from traffic | PE or ELF magic bytes in an exported HTTP object | T1105 |
+| Internal connection on an uncommon port | Private-to-private flow whose server port is not a common service port | T1571 |
+| Large upload to an outside host | Per client and server: ≥ 1 MB of payload sent and more than 3× what came back | T1048 |
+| Program or script download over HTTP | Linked to the server's answer: confirmed program (valid PE/ELF), unchecked file, fake program, or error / no answer | T1105 |
+| Web script over cleartext HTTP | `.php`, `.asp`, `.aspx`, `.jsp`, `.cgi` | — |
+| HTTP straight to an IP address | `Host` header is an outside IP; the domain seen for that IP elsewhere in the capture is added | T1071.001 |
+| Cleartext POST to an outside host | Includes the size sent and whether the content is readable text or looks encrypted/encoded | T1041 |
+| Same server, later activity | A server that delivered a confirmed program later receives a POST or a large upload | T1041 / T1048 |
+| Unusual User-Agent | Scripting tools or very old browsers (python, curl, wget, PowerShell, Go, Java, old MSIE) | T1071.001 |
+| Many failed DNS lookups | Per client: ≥ 10 failures and ≥ 30% of its queries | T1568.002 |
+| Random-looking or very long domain | Label ≥ 12 characters with high randomness, or name > 50 characters; `.local` and `.arpa` excluded | T1568 |
+| Watchlist service | Paste, file-sharing and tunnel services (e.g. pastebin, ngrok, duckdns) | T1102 |
+| Beaconing | ≥ 6 connections to one destination, average interval ≥ 3 s, very low variation | T1071 |
+| Program running from a user folder | Process path in Downloads, Desktop, Temp, AppData or Public that made network connections (process data only) | T1204.002 |
+| Shell with an inline command | powershell, cmd, wscript, mshta, rundll32 and similar with a command line (process data only) | T1059 |
+| Destination taken over by another process | The same destination contacted by different processes over time (process data only) | T1055 |
 
-> These are **heuristics for triage**. A finding is a lead to verify, not a verdict.
+> These are **leads for triage**. A finding is something to verify, not a verdict.
 
 ---
 
@@ -164,12 +189,12 @@ Edit it to fit your environment. Unknown destinations stay visible by default.
 
 ## How it works
 
-1. One `tshark` pass over IPv4 packets builds flows (TCP by stream, UDP by 4-tuple) and determines client/server direction.
-2. Targeted passes collect DNS, HTTP requests and TLS handshakes.
-3. DNS answers and SNI values build an IP → domain map.
-4. HTTP objects are exported, hashed, de-duplicated and typed by magic bytes.
-5. Detection rules run over the correlated data and produce findings and IOCs.
-6. Results are rendered to HTML and Markdown. Raw `tshark` outputs are saved as evidence.
+1. One streaming `tshark` pass reads every packet and builds flows (TCP by stream, UDP by stream with separate bursts), DNS, HTTP and TLS records. Memory stays flat on large captures.
+2. If the file is pcapng, process records and per-packet process IDs are read directly from it.
+3. Each flow gets its direction (first SYN) and its domain name (own SNI, own Host, or that client's latest DNS answer).
+4. A second, targeted `tshark` pass fetches only the HTTP bodies worth checking (candidate downloads and outside POSTs). Files are hashed and identified by content.
+5. Detection rules run over the correlated data; the event chain links each host's later activity to its starting point.
+6. Results are rendered to HTML and Markdown, and the evidence tables are saved under `raw/`.
 
 The input file is only ever read.
 
@@ -177,22 +202,21 @@ The input file is only ever read.
 
 ## Limitations
 
-- Encrypted payloads (TLS, QUIC) are not decrypted; analysis relies on metadata (SNI, JA3, sizes, timing).
-- Only IPv4 traffic is analysed in this version.
+- Encrypted payloads (TLS, QUIC) are not decrypted; analysis of that traffic relies on metadata (SNI, JA3, sizes, timing).
+- File extraction covers cleartext HTTP/1.x only. Content carried over other protocols or raw TCP streams is not extracted yet.
+- Process information exists only for the machine that recorded the capture, and only when it was recorded with Wireshark 5 `--process-info`. Windows can attribute a few packets of a connection to the wrong process.
+- IPv6 is analyzed only with `--ipv6`.
+- Being later in time does not prove one event caused another; the event chain states why each event is linked so the analyst can judge.
 - Detection thresholds are intentionally simple and may produce false positives or miss slow, jittered or low-volume activity.
-- IP-to-domain labels come only from DNS and SNI present in the same capture.
-- Very large captures will take time, since `tshark` is run in several passes.
 
 ---
 
 ## Roadmap
 
-- IPv6 support
+- Stream hunting: pull the content of suspicious TCP streams and POST bodies into `raw/`
 - Optional PCAP time-window filtering
 - Custom rule file (YAML/JSON) instead of editing the source
 - Optional offline enrichment (e.g. local GeoIP/ASN databases)
 - Unit tests with synthetic captures
 
 Contributions and ideas are welcome. Open an issue or a pull request.
-
----
